@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Solo\Vite;
 
 use Solo\Vite\Exception\ViteException;
+use Solo\Vite\Internal\AssetFile;
 use Solo\Vite\Internal\Manifest;
 use Solo\Vite\Internal\Tags;
 
@@ -14,11 +15,13 @@ use Solo\Vite\Internal\Tags;
  * While the dev server runs, the hot file holds its address, and the entries load from it, with
  * hot module replacement. Otherwise they load from the build, as its manifest lists them.
  *
- * Nothing is cached: every call reads the hot file and the manifest again, so a process that
- * serves many requests picks up a new build, and a dev server that starts or stops.
+ * Each call reads the files it needs again so a long-running process picks up a new build
+ * and notices the dev server start and stop.
  */
 final readonly class Vite
 {
+    private const string HASH = 'xxh128';
+
     /** The prefix of the build's URLs: the base URL ending in one slash, or '' for relative URLs */
     private string $baseUrl;
 
@@ -77,7 +80,7 @@ final readonly class Vite
             return Tags::dev($devServer, $entries);
         }
 
-        $json = $this->readManifest() ?? throw new ViteException(
+        $json = AssetFile::read($this->manifestPath, 'Vite manifest') ?? throw new ViteException(
             "Vite manifest $this->manifestPath not found: build the assets"
             . ($this->hotFile === null ? '' : ', or start the dev server'),
         );
@@ -87,28 +90,25 @@ final readonly class Vite
     }
 
     /**
-     * The version of the assets a page loads, so that a client can tell it still runs other ones,
-     * as Inertia's asset version does. It changes with every build, and when the dev server starts,
-     * stops or moves. Empty when there is neither a build nor a dev server.
+     * The asset version for clients such as Inertia. It hashes the active dev server address
+     * or the manifest contents. Identical manifests produce the same version. Returns an empty
+     * string when neither source is available.
      *
      * @throws ViteException When the hot file or the manifest cannot be read
      */
     public function version(): string
     {
-        $assets = $this->devServer() ?? $this->readManifest();
+        $devServer = $this->devServer();
+        if ($devServer !== null) {
+            return hash(self::HASH, $devServer);
+        }
 
-        return $assets === null ? '' : hash('xxh128', $assets);
-    }
-
-    /** The text of the manifest, or null when there is no build */
-    private function readManifest(): ?string
-    {
-        return self::read($this->manifestPath, 'Vite manifest');
+        return AssetFile::read($this->manifestPath, 'Vite manifest', hashAlgorithm: self::HASH) ?? '';
     }
 
     /**
-     * The address of the dev server, from the hot file, or null when it does not run. Pages need it
-     * for what tags() does not print, such as the preamble of React's Fast Refresh.
+     * The address from the hot file, or null when the file is disabled, missing or empty.
+     * Pages can use it to load the preamble for React's Fast Refresh.
      *
      * @throws ViteException When the hot file cannot be read
      */
@@ -118,26 +118,8 @@ final readonly class Vite
             return null;
         }
 
-        $address = rtrim(trim(self::read($this->hotFile, 'Vite hot file') ?? ''), '/');
+        $address = rtrim(trim(AssetFile::read($this->hotFile, 'Vite hot file') ?? ''), '/');
 
         return $address === '' ? null : $address;
-    }
-
-    /** The text of a file, or null when there is no such file */
-    private static function read(string $path, string $what): ?string
-    {
-        if (!is_file($path)) {
-            return null;
-        }
-
-        error_clear_last();
-        $text = @file_get_contents($path);
-        if ($text === false) {
-            // "file_get_contents(path): Failed to open stream: Permission denied" without its function
-            $cause = (string) preg_replace('/^file_get_contents\(.*?\): /', '', error_get_last()['message'] ?? '');
-            throw new ViteException("Cannot read $what $path" . ($cause === '' ? '' : ": $cause"));
-        }
-
-        return $text;
     }
 }

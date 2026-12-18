@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Solo\Vite\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\WithoutErrorHandler;
 use PHPUnit\Framework\TestCase;
 use Solo\Vite\Exception\ViteException;
 use Solo\Vite\Vite;
@@ -88,6 +89,22 @@ final class ViteTest extends TestCase
             '<script type="module" src="/build/assets/widget-DNEbAnU5.js"></script>',
             '<link rel="modulepreload" href="/build/assets/vendor-BEl6AB2M.js">',
         ), $this->build()->tags('resources/css/app.css', 'resources/js/widget.js'));
+    }
+
+    public function testStyleCssIsOnlyLoadedWhenRequested(): void
+    {
+        // Vite writes the same asset for cssCodeSplit: false and a dynamic import of style.css.
+        $manifest = $this->manifest([
+            'app.js' => ['file' => 'assets/app.js', 'isEntry' => true],
+            'style.css' => ['file' => 'assets/style-123.css', 'src' => 'style.css'],
+        ]);
+        $vite = new Vite($manifest, '/build/');
+
+        self::assertSame('<script type="module" src="/build/assets/app.js"></script>', $vite->tags('app.js'));
+        self::assertSame(self::tags(
+            '<link rel="stylesheet" href="/build/assets/style-123.css">',
+            '<script type="module" src="/build/assets/app.js"></script>',
+        ), $vite->tags('style.css', 'app.js'));
     }
 
     public function testPageComponentLoadsAfterTheAppThatImportsIt(): void
@@ -194,14 +211,30 @@ final class ViteTest extends TestCase
     {
         $manifest = $this->manifest([
             'resources/js/my page.js' => ['file' => 'assets/my page-ä1.js', 'imports' => ['_app(1)@x!.js']],
-            '_app(1)@x!.js' => ['file' => "assets/app(1)@x!'-#?.js"],
+            '_app(1)@x!.js' => ['file' => "assets/app(1)@x!'-#?^.js"],
         ]);
 
         // A chunk that imports ./app(1)@x!.js resolves it to the same URL, so it runs once
         self::assertSame(self::tags(
             '<script type="module" src="/build/assets/my%20page-%C3%A41.js"></script>',
-            '<link rel="modulepreload" href="/build/assets/app(1)@x!&apos;-%23%3F.js">',
+            '<link rel="modulepreload" href="/build/assets/app(1)@x!&apos;-%23%3F%5E.js">',
         ), (new Vite($manifest, '/build/'))->tags('resources/js/my page.js'));
+    }
+
+    public function testLiteralPercentSignsInFileNamesAreNotUrlEscapes(): void
+    {
+        $entry = 'resources/100%20.js';
+        $manifest = $this->manifest([$entry => ['file' => 'assets/100%.js']]);
+        $build = new Vite($manifest, 'https://cdn.test/my%20build/');
+
+        self::assertSame(
+            '<script type="module" src="https://cdn.test/my%20build/assets/100%25.js"></script>',
+            $build->tags($entry),
+        );
+        self::assertStringEndsWith(
+            '<script type="module" src="http://localhost:5173/resources/100%2520.js"></script>',
+            $this->devServer('http://localhost:5173')->tags($entry),
+        );
     }
 
     public function testTwoNamesOfOneFileLoadItOnce(): void
@@ -297,14 +330,31 @@ final class ViteTest extends TestCase
         );
     }
 
+    public function testInvalidJsonPreservesTheParserError(): void
+    {
+        $manifest = $this->file('manifest.json', '{"resources/js/app.js": ');
+        try {
+            (new Vite($manifest, '/build/'))->tags('resources/js/app.js');
+            self::fail('Invalid JSON was accepted');
+        } catch (ViteException $e) {
+            $cause = $e->getPrevious();
+            self::assertInstanceOf(\JsonException::class, $cause);
+            self::assertSame(JSON_ERROR_SYNTAX, $cause->getCode());
+            self::assertSame("Vite manifest $manifest is not valid: " . $cause->getMessage(), $e->getMessage());
+        }
+    }
+
     /** @return iterable<string, array{string, string}> */
     public static function invalidManifests(): iterable
     {
-        yield 'not JSON' => ['{"resources/js/app.js": ', 'Syntax error'];
         yield 'a string instead of an object' => ['"resources/js/app.js"', 'it is not an object'];
         yield 'a list instead of an object' => ['[{"file": "assets/app.js"}]', 'it is not an object'];
         yield 'a chunk that is a string' => [
             '{"resources/js/app.js": "assets/app.js"}',
+            'chunk resources/js/app.js is not an object',
+        ];
+        yield 'a null chunk' => [
+            '{"resources/js/app.js": null}',
             'chunk resources/js/app.js is not an object',
         ];
         yield 'a chunk that is a list' => [
@@ -381,6 +431,22 @@ final class ViteTest extends TestCase
             self::assertSame($message, self::failure($vite->version(...)));
         } finally {
             chmod($manifest, 0644);
+        }
+    }
+
+    #[WithoutErrorHandler]
+    public function testReadingAssetsPreservesTheApplicationsLastError(): void
+    {
+        $vite = $this->build();
+        try {
+            @trigger_error('An earlier application warning', E_USER_WARNING);
+            $warning = error_get_last();
+            self::assertNotNull($warning);
+            $vite->tags('resources/js/app.js');
+            $vite->version();
+            self::assertSame($warning, error_get_last());
+        } finally {
+            error_clear_last();
         }
     }
 
@@ -490,7 +556,77 @@ final class ViteTest extends TestCase
         $version = $this->build()->version();
 
         self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $version);
+        self::assertSame(hash('xxh128', (string) file_get_contents(self::MANIFEST)), $version);
         self::assertSame($version, (new Vite(self::MANIFEST, '/other/'))->version());
+    }
+
+    public function testViteSerializedBeforeTheAssetFileChangeStillLoads(): void
+    {
+        // The configuration serialized by solophp/vite 1.0.0.
+        $data = 'O:14:"Solo\Vite\Vite":3:{'
+            . "s:23:\"\0Solo\\Vite\\Vite\0baseUrl\";s:7:\"/build/\";"
+            . "s:28:\"\0Solo\\Vite\\Vite\0manifestPath\";s:13:\"manifest.json\";"
+            . "s:23:\"\0Solo\\Vite\\Vite\0hotFile\";s:3:\"hot\";}";
+
+        self::assertEquals(new Vite('manifest.json', '/build/', 'hot'), unserialize($data));
+    }
+
+    public function testOpenBasedirAllowsTheManifestEvenWhenTheLinksParentIsOutsideIt(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows' || !function_exists('proc_open')) {
+            self::markTestSkipped('The test sets open_basedir in a separate process and uses a symlink.');
+        }
+
+        $link = $this->dir . '/build';
+        symlink(dirname(self::MANIFEST), $link);
+        $root = dirname(__DIR__);
+        $script = <<<'PHP'
+            require $argv[1] . '/vendor/autoload.php';
+            $vite = new Solo\Vite\Vite($argv[2], '/build/');
+            exit($vite->version() === $argv[3] ? 0 : 1);
+            PHP;
+        $process = proc_open([
+            PHP_BINARY, '-d', "open_basedir=$root", '-r', $script,
+            $root, "$link/manifest.json", $this->build()->version(),
+        ], [], $pipes);
+        self::assertIsResource($process);
+        self::assertSame(0, proc_close($process));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function releasePaths(): iterable
+    {
+        yield 'release directory' => ['%s/current/manifest.json'];
+        yield 'link to the release directory' => ['%s/alias/manifest.json'];
+        yield 'local file URL' => ['file://%s/current/manifest.json'];
+    }
+
+    #[DataProvider('releasePaths')]
+    public function testSwitchingTheBuildSymlinkUpdatesTagsAndVersionInARunningWorker(string $path): void
+    {
+        if (PHP_OS_FAMILY === 'Windows' || !function_exists('proc_open')) {
+            self::markTestSkipped('The test switches a directory symlink from a separate process.');
+        }
+
+        $current = $this->dir . '/current';
+        $next = $this->dir . '/next';
+        symlink(dirname(self::MANIFEST), $current);
+        symlink('current', $this->dir . '/alias');
+        symlink($this->dir, $next);
+        $manifest = $this->manifest(['resources/js/app.js' => ['file' => 'assets/new.js']]);
+        $vite = new Vite(sprintf($path, $this->dir), '/build/');
+        self::assertSame($this->build()->version(), $vite->version());
+
+        // A rename in this process would also invalidate its own realpath cache.
+        $process = proc_open([PHP_BINARY, '-r', 'rename($argv[1], $argv[2]);', $next, $current], [], $pipes);
+        self::assertIsResource($process);
+        self::assertSame(0, proc_close($process));
+
+        self::assertSame((new Vite($manifest, '/build/'))->version(), $vite->version());
+        self::assertSame(
+            '<script type="module" src="/build/assets/new.js"></script>',
+            $vite->tags('resources/js/app.js'),
+        );
     }
 
     public function testVersionChangesWithTheBuild(): void
@@ -517,6 +653,7 @@ final class ViteTest extends TestCase
 
         self::assertCount(3, array_unique([$build, $devServer, $moved]));
         self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $devServer);
+        self::assertSame(hash('xxh128', 'http://localhost:5173'), $devServer);
         self::assertSame($build, $vite->version());
     }
 

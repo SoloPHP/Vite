@@ -1,6 +1,6 @@
 # Solo Vite
 
-Vite for PHP without a framework: the tags that load your entries from the dev server while it runs and from the build otherwise, and a Twig function that prints them.
+Solo Vite generates HTML tags for Vite assets in any PHP application. It loads entries from the dev server during development and from the build manifest in production. An optional Twig function renders the same tags.
 
 [![Latest Version on Packagist](https://img.shields.io/packagist/v/solophp/vite.svg)](https://packagist.org/packages/solophp/vite)
 [![PHP Version](https://img.shields.io/badge/PHP-8.3%2B-8892BF.svg)](https://php.net/)
@@ -8,13 +8,13 @@ Vite for PHP without a framework: the tags that load your entries from the dev s
 
 ## Features
 
-- **Dev server or build, told by a file** — while `vite` runs, a plugin of a few lines keeps its address in `public/hot`, and the entries load from it with hot module replacement. When it stops, the file goes and the build loads. PHP never calls the dev server.
+- **Dev server detection** — a Vite plugin writes the server address to `public/hot` for hot module replacement. When the file is missing or empty, Solo Vite uses the build. PHP never calls the dev server.
 - **Every chunk an entry needs** — from the build, an entry comes with its CSS, the CSS of every chunk it imports, directly or not, and a `modulepreload` link for each of those chunks, as Vite's [backend integration guide](https://vite.dev/guide/backend-integration) describes.
 - **Several entries, shared chunks once** — the entries of a page go to one call, such as the app and the page component of a first Inertia visit.
 - **Your build layout** — the manifest and the URL the build is served at are settings, a CDN included.
-- **An asset version** — `version()` changes with every build and when the dev server starts or stops: Inertia's asset version, ready to use.
-- **Failures are loud** — a missing build, an entry the build does not have or a manifest that is not valid raises `ViteException`, which names the file. Nothing is left out silently.
-- **Safe markup** — file names are encoded as the browser encodes them, so each module runs once, and every URL is escaped for HTML.
+- **Asset versioning** — `version()` hashes the manifest contents or the active dev server address for use with Inertia.
+- **Actionable errors** — `tags()` raises `ViteException` for a missing build, an unknown entry or an invalid manifest. The message identifies the file or entry.
+- **Safe markup** — Solo Vite encodes file names for URLs and escapes the resulting URLs for HTML.
 - **No dependencies** — Twig is needed only for the Twig function.
 
 ## Installation
@@ -23,11 +23,11 @@ Vite for PHP without a framework: the tags that load your entries from the dev s
 composer require solophp/vite
 ```
 
-Requires PHP 8.3+, and Twig 3 for the Twig function. Any Vite that writes a manifest will do; since Vite 5 it is `.vite/manifest.json` in the build directory.
+Requires PHP 8.3 or later in the 8.x series. For the optional Twig function, install Twig 3 with `composer require twig/twig:^3`.
 
 ## Set up Vite
 
-The build goes to `public/build` with a manifest, and the plugin at the end keeps the dev server's address in `public/hot` while it runs:
+This example uses Vite 8. It writes the manifest to `public/build/.vite/manifest.json`. Make sure the `public` directory exists before starting the dev server so the plugin can write `public/hot`.
 
 ```js
 // vite.config.js
@@ -94,7 +94,9 @@ function hotFile(file = 'public/hot') {
 }
 ```
 
-The dev server serves its scripts to pages from `localhost`, its subdomains and `127.0.0.1`, on any port. When PHP serves the page from another host, such as `shop.test`, allow it in `server.cors.origin`. When the browser reaches the dev server at another address than `localhost`, set `server.origin` to it: the plugin then writes that address.
+For a JavaScript entry without an HTML entry point, add `import 'vite/modulepreload-polyfill'` at the start of the entry unless you disabled the polyfill in Vite. See [Vite's backend integration guide](https://vite.dev/guide/backend-integration).
+
+When PHP serves the page from a custom host, set `server.cors.origin` to the page's origin, such as `https://shop.test`. If the browser reaches Vite at a different address from the default `http://localhost:5173`, set `server.origin` to the browser-facing URL. The plugin writes that address to the hot file.
 
 Keep the build and the hot file out of Git:
 
@@ -115,7 +117,9 @@ $vite = new Vite(
 );
 ```
 
-The base URL is the `base` Vite builds with: a path such as `/build/`, a URL on another host such as `https://cdn.example.com/build/` when the build is served from there, or an empty string or `./` for URLs relative to the page, as Vite's relative base.
+Set `baseUrl` to the `base` Vite uses for the build. It can be a path such as `/build/`, a CDN URL such as `https://cdn.example.com/build/`, or `''` or `./` for URLs relative to the page.
+
+Pass entry paths as written on disk, including spaces and literal percent signs. For example, `resources/js/100%.js` becomes `resources/js/100%25.js` in a dev server URL. Solo Vite preserves existing escapes in `baseUrl`.
 
 Print the tags in the page's `<head>`, naming each entry as the build's `input` does, by its path from the Vite root:
 
@@ -144,6 +148,18 @@ Otherwise they load the build, as its manifest lists it. Here `app.js` imports t
 ```
 
 The tags are printed one after another, without line breaks.
+
+### A single CSS bundle
+
+With `build.cssCodeSplit: false`, import the CSS from JavaScript and use only JavaScript entries in the build configuration. Vite lists the combined stylesheet under `style.css` in the [manifest](https://vite.dev/guide/backend-integration), separately from the scripts. If the build emits that bundle, request it explicitly in build mode. The dev server handles the CSS import itself.
+
+```php
+<?= $vite->devServer() === null
+    ? $vite->tags('style.css', 'resources/js/app.js')
+    : $vite->tags('resources/js/app.js') ?>
+```
+
+Solo Vite leaves this choice to the caller because a dynamic import of a file named `style.css` can produce the same manifest entry.
 
 ### In production
 
@@ -174,9 +190,11 @@ The function marks its output as safe HTML, so autoescaping leaves the tags as t
 
 ## Inertia
 
-Pass `version()` as the asset version. After a build, or when the dev server starts or stops, a client that runs other assets reloads the page on its next visit:
+Pass `version()` as the asset version. In build mode, identical manifest contents produce the same version, even after a rebuild. In development, the version depends on the dev server address. Inertia uses a version change to trigger a full page reload on the next visit.
 
 ```php
+use Solo\Inertia\Inertia;
+
 $inertia = new Inertia($rootView, version: $vite->version());
 ```
 
@@ -235,9 +253,11 @@ From the build, the tags follow the order of Vite's backend integration guide. F
 
 The stylesheets of all the entries come first, then their scripts, then the preloads. A chunk that several entries import is listed once, and an entry that another one imports loads by its own script, not a preload. Dynamic imports are left out: they load when the code asks for them.
 
-## Nothing is cached
+## Long-running workers
 
-Every call reads the hot file and the manifest again. In exchange for reading a small file per call, a long-running process, such as a RoadRunner or FrankenPHP worker, picks up a new build and notices the dev server start and stop. Pass all the entries of a page to one call, so that the manifest is read once and the chunks they share are listed once.
+Each call reads the files it needs again. If deployments switch a symlink, pass the stable path through that link, such as `/srv/app/current/public/build/.vite/manifest.json`. Calling `realpath()` before constructing `Vite` would pin the worker to one release.
+
+In build mode, `version()` streams the manifest into the hash. Pass all entries for a page to one `tags()` call so it reads the manifest once and lists shared chunks once.
 
 ## API
 
@@ -245,25 +265,20 @@ Every call reads the hot file and the manifest again. In exchange for reading a 
 |---|---|
 | `new Vite(string $manifestPath, string $baseUrl, ?string $hotFile = null)` | `$manifestPath` is the build's manifest. `$baseUrl` is the URL the build is served at, the `base` Vite builds with, with or without the trailing slash; `''` or `./` keep the URLs relative to the page. `$hotFile` holds the dev server's address while it runs; `null` always loads the build. A base URL with a query or a fragment throws `InvalidArgumentException`. |
 | `tags(string ...$entries): string` | The tags that load the entries. No entries, no tags. |
-| `devServer(): ?string` | The dev server's address from the hot file, such as `http://localhost:5173`, or `null` when it does not run. |
+| `devServer(): ?string` | The address from the hot file without surrounding whitespace or trailing slashes. Returns `null` if the file is disabled, missing or empty. |
 | `version(): string` | A hash of the dev server's address while it runs, otherwise of the manifest. Empty when there is neither. |
 | `new ViteExtension(Vite $vite)` | The Twig function `vite()`, which takes an entry or a list of entries. |
 
 ## Failures
 
-`tags()`, `version()` and `devServer()` raise `Solo\Vite\Exception\ViteException`, a `RuntimeException`, when:
+File and manifest errors raise `Solo\Vite\Exception\ViteException`, a subclass of `RuntimeException`. Twig wraps it in `Twig\Error\RuntimeError` and exposes the original exception through `getPrevious()`.
 
-- the hot file or the manifest cannot be read; the message gives the reason, such as `Permission denied`;
-- an entry is not named by its path from the Vite root, as the build's `input` names it: `resources/js/app.js`, not `/resources/js/app.js` or `./resources/js/app.js`. This holds for `tags()` in both modes, so the name fails in development too;
-- there is no manifest and the dev server does not run, for `tags()` only;
-- the manifest is not a JSON object, or a chunk the tags need is not an object, has no `file`, or has `css` or `imports` that are not a list of names;
-- the build does not have an entry, or makes it something other than a script or a stylesheet, such as an image.
+- All three methods report read errors for files they access, including the underlying reason when available. `devServer()` only reads the hot file.
+- `version()` returns `''` when both the dev server address and the manifest are absent. It hashes the manifest bytes without parsing JSON.
+- `tags()` returns `''` for an empty argument list. In both modes it rejects empty entry names and paths starting with `/` or `./`. Use `resources/js/app.js` as the entry name.
+- In build mode, `tags()` requires a manifest and a matching script or stylesheet for each requested entry. It validates the JSON object and the chunks it visits, including their `file`, `css` and `imports` fields.
 
-Twig reports the exception as a `Twig\Error\RuntimeError` whose previous exception it is.
-
-Nothing asks the dev server whether an entry exists: a mistyped entry shows up there as a 404 in the browser console, and on the build as a `ViteException`.
-
-URLs are encoded as the browser encodes the URL of a module it imports, so a chunk loads under the same URL from a tag and from the chunks that import it, and runs once.
+In development, the browser requests entries directly from Vite. A mistyped file name can therefore produce a 404. If Vite exits unexpectedly and leaves a stale `public/hot`, remove it to switch back to the build.
 
 ## Development
 

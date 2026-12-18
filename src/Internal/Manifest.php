@@ -18,8 +18,7 @@ use stdClass;
  */
 final readonly class Manifest
 {
-    /** @var array<mixed> */
-    private array $chunks;
+    private stdClass $chunks;
 
     public function __construct(private string $manifestPath, string $json)
     {
@@ -33,7 +32,7 @@ final readonly class Manifest
             throw $this->invalid('it is not an object');
         }
 
-        $this->chunks = get_object_vars($manifest);
+        $this->chunks = $manifest;
     }
 
     /**
@@ -51,26 +50,23 @@ final readonly class Manifest
         $listed = [];
 
         foreach ($entries as $entry) {
-            if (!array_key_exists($entry, $this->chunks)) {
-                throw new ViteException("Vite entry $entry is not in the manifest $this->manifestPath");
-            }
-
+            $chunk = $this->chunk($entry) ?? throw new ViteException(
+                "Vite entry $entry is not in the manifest $this->manifestPath",
+            );
             $listed[$entry] = true;
-            $chunk = $this->chunk($entry);
             array_push($stylesheets, ...$chunk['css']);
             foreach ($this->importedChunks($chunk, $listed) as $import) {
                 array_push($stylesheets, ...$import['css']);
                 $preloads[] = $import['file'];
             }
 
-            if (str_ends_with($chunk['file'], '.css')) {
-                $stylesheets[] = $chunk['file'];
-            } elseif (preg_match('/\.m?js$/', $chunk['file']) === 1) {
-                $scripts[] = $chunk['file'];
+            $file = $chunk['file'];
+            if (str_ends_with($file, '.css')) {
+                $stylesheets[] = $file;
+            } elseif (preg_match('/\.m?js$/', $file) === 1) {
+                $scripts[] = $file;
             } else {
-                throw new ViteException(
-                    "Vite entry $entry is not a script or a stylesheet: the build makes it {$chunk['file']}",
-                );
+                throw new ViteException("Vite entry $entry is not a script or a stylesheet: the build makes it $file");
             }
         }
 
@@ -92,43 +88,39 @@ final readonly class Manifest
      *
      * @param Chunk $chunk
      * @param array<string, true> $listed
-     * @return list<Chunk>
+     * @return \Generator<int, Chunk>
      */
-    private function importedChunks(array $chunk, array &$listed): array
+    private function importedChunks(array $chunk, array &$listed): \Generator
     {
-        $chunks = [];
         foreach ($chunk['imports'] as $name) {
             if (isset($listed[$name])) {
                 continue;
             }
 
             $listed[$name] = true;
-            $import = $this->chunk($name);
-            array_push($chunks, ...$this->importedChunks($import, $listed));
-            $chunks[] = $import;
+            $import = $this->chunk($name) ?? throw $this->invalid("chunk $name is missing");
+            yield from $this->importedChunks($import, $listed);
+            yield $import;
         }
-
-        return $chunks;
     }
 
     /**
      * The chunk named $name, with the fields the tags need
      *
-     * @return Chunk
+     * @return Chunk|null
      */
-    private function chunk(string $name): array
+    private function chunk(string $name): ?array
     {
-        if (!array_key_exists($name, $this->chunks)) {
-            throw $this->invalid("chunk $name is missing");
+        if (!property_exists($this->chunks, $name)) {
+            return null;
         }
 
-        $chunk = $this->chunks[$name];
+        $chunk = $this->chunks->{$name};
         if (!$chunk instanceof stdClass) {
             throw $this->invalid("chunk $name is not an object");
         }
 
-        $chunk = get_object_vars($chunk);
-        $file = $chunk['file'] ?? null;
+        $file = $chunk->file ?? null;
         if (!is_string($file) || $file === '') {
             throw $this->invalid("chunk $name has no file");
         }
@@ -143,12 +135,15 @@ final readonly class Manifest
     /**
      * The file or chunk names a chunk lists under $field, none when it has no such field
      *
-     * @param array<mixed> $chunk
      * @return list<string>
      */
-    private function names(array $chunk, string $field, string $name): array
+    private function names(stdClass $chunk, string $field, string $name): array
     {
-        $values = array_key_exists($field, $chunk) ? $chunk[$field] : [];
+        if (!property_exists($chunk, $field)) {
+            return [];
+        }
+
+        $values = $chunk->{$field};
         if (!is_array($values) || !array_is_list($values)) {
             throw $this->invalid("$field of chunk $name is not a list");
         }

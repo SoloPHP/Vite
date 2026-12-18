@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.1 — 2026-12-18
+
+The public API and PHP 8.3 minimum are unchanged. Existing applications can upgrade without configuration changes.
+
+### Fixed
+
+- Long-running workers now pick up a new manifest when a deployment switches a symlink, including a link in a chain or a local `file://` URL.
+- When the dev server removes the hot file during a read, Solo Vite falls back to the build.
+- Asset URLs now encode literal `%` and `^` characters in file names. Existing escapes in the base URL stay intact.
+- Reading assets preserves the application's last PHP error and respects `open_basedir` when resolving symlinks.
+
+### Performance
+
+- `version()` streams the manifest through xxh128, keeping the same hash without loading the whole file into memory.
+- `tags()` traverses static imports without copying a list of dependencies at each level. Tag order and deduplication are unchanged.
+
+### Documentation
+
+- Added examples for a single CSS bundle with `build.cssCodeSplit: false` and for Content Security Policy during development.
+
+### Internal
+
+- Added PHP 8.6 to CI and PHPUnit 13.5 to the supported test tools. PHP 8.3 continues to use PHPUnit 12.5. Tests use Twig 3.31.1 or later in the 3.x series.
+
 ## 1.0.0 — 2026-11-09
 
 ### Added

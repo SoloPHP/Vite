@@ -55,13 +55,14 @@ final class Tags
     /**
      * A file's path as the path of a URL, encoded as the browser encodes the path of a URL it
      * resolves: a chunk must load under the URL the chunks that import it name, or the browser
-     * runs it a second time. Characters such as ( and @ stay as they are.
+     * runs it a second time. Characters such as ( and @ stay as they are. A percent sign in a
+     * file name is literal, even when followed by two hex digits.
      */
     private static function path(string $file): string
     {
         return (string) preg_replace_callback(
-            '/[\x00-\x20"#<>?`{}\x7F-\xFF]/',
-            static fn(array $byte): string => sprintf('%%%02X', ord($byte[0])),
+            '/[\x00-\x20"#%<>?^`{}\x7F-\xFF]+/',
+            static fn(array $match): string => rawurlencode($match[0]),
             $file,
         );
     }
